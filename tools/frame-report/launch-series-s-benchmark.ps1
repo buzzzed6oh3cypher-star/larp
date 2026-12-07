@@ -2,7 +2,9 @@
 # Ampere launcher rather than changing its settings, profile or caches.
 param(
     [Parameter(Mandatory=$true)][string]$InstallRoot,
-    [ValidateSet('Off','On')][string]$OwnedSlab = 'Off'
+    [ValidateSet('Off','On')][string]$OwnedSlab = 'Off',
+    [ValidateSet('Saved','30','40','60')][string]$FrameRate = 'Saved',
+    [ValidateSet('Profile','Off','On')][string]$ReflexSleep = 'Profile'
 )
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath $InstallRoot).Path
@@ -22,10 +24,18 @@ function Replace-Once([string]$Text,[string]$From,[string]$To) {
 
 $raw = Get-Content -LiteralPath $launcher -Raw
 $raw = Replace-Once $raw '$bin = $PSScriptRoot' '$bin = $benchmarkBin'
+# Override the validated launch-time cap only; never rewrite options.ini.
+$raw = Replace-Once $raw '$env:LARP_FRAME_RATE = $opt[''frame_rate'']' @'
+if ($benchmarkFrameRate -ne 'Saved') { $opt['frame_rate'] = $benchmarkFrameRate }
+$env:LARP_FRAME_RATE = $opt['frame_rate']
+'@
 $inject = @'
 . (Join-Path $bin 'ampere-profile.ps1') -Profile $AmpereProfile
 $env:LARP_FRAME_CAPTURE = Join-Path $benchmarkRun 'title-frames.bin'
 $env:LARP_OPT_OWNED_SLAB = $benchmarkSlab
+if ($benchmarkReflexSleep -ne 'Profile') {
+    $env:LARP_REFLEX_SLEEP = if ($benchmarkReflexSleep -eq 'On') { '1' } else { '0' }
+}
 Remove-Item Env:LARP_CARD_TIMES -ErrorAction SilentlyContinue
 '@
 $raw = Replace-Once $raw '. (Join-Path $PSScriptRoot ''ampere-profile.ps1'') -Profile $AmpereProfile' $inject
@@ -36,6 +46,7 @@ $benchmarkMeta['game_pid'] = $p.Id
 $benchmarkMeta['game_start_utc_ticks'] = $p.StartTime.ToUniversalTime().Ticks.ToString()
 $benchmarkMeta['effective_stream_budget'] = $opt['stream_budget']
 $benchmarkMeta['frame_rate'] = $opt['frame_rate']
+$benchmarkMeta['effective_reflex_sleep_env'] = [string]$env:LARP_REFLEX_SLEEP
 Write-BenchmarkMeta
 Write-Host "Benchmark game PID $($p.Id); arm the fixed route after warming up."
 '@
@@ -52,11 +63,14 @@ exit $p.ExitCode
 $benchmarkRun = Join-Path (Join-Path $root 'logs\performance-samples') ('fixed-route-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '-' + [Guid]::NewGuid().ToString('N').Substring(0,8))
 New-Item -ItemType Directory -Path $benchmarkRun -ErrorAction Stop | Out-Null
 $benchmarkSlab = if ($OwnedSlab -eq 'On') { '1' } else { '0' }
+$benchmarkFrameRate = $FrameRate
+$benchmarkReflexSleep = $ReflexSleep
 $benchmarkMeta = [ordered]@{
     mode='clean'; console='series-s'; ampere_profile='cpu-reflex-overlap'
     install_root=$root; started_utc=[DateTime]::UtcNow.ToString('o')
     qpc_frequency=[Diagnostics.Stopwatch]::Frequency
-    owned_slab_requested=$OwnedSlab; executable_sha256=(Get-FileHash -LiteralPath $exe).Hash
+    owned_slab_requested=$OwnedSlab; frame_rate_requested=$FrameRate; reflex_sleep_requested=$ReflexSleep
+    executable_sha256=(Get-FileHash -LiteralPath $exe).Hash
     settings_sha256=(Get-FileHash -LiteralPath $settings).Hash
     options_sha256=(Get-FileHash -LiteralPath (Join-Path $root 'options.ini')).Hash
     launcher_sha256=(Get-FileHash -LiteralPath $launcher).Hash

@@ -86,3 +86,17 @@ Use -KeepOpen to omit shutdown. A failure leaves the game open where
 possible and retains data. Report errors or multiple title streams must be
 resolved before claiming a complete benchmark. The exact title and
 PresentMon results are not interchangeable; compare like metrics.
+
+### Frame-pacing controls
+
+For a stable 30-FPS source baseline, pass `-FrameRate 30` to the benchmark
+launcher. `Saved` (default) preserves options.ini, while 30/40/60 override
+only the effective launch-time cap. Saved options and graphics remain
+unchanged. The metadata records the requested and effective rate.
+
+`-ReflexSleep Profile` preserves the installed profile (default). The
+explicit On and Off values allow a separate Reflex pre-tick sleep A/B,
+without changing async compute or graphics. Keep these settings identical
+when comparing allocator modes. Do not run external frame generation while
+benchmarking. A cap is a ceiling, not a promise of 30 FPS; inspect slow-tail
+frame times and spikes in equivalent gameplay windows before accepting it.
