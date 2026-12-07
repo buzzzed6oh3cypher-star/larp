@@ -67,7 +67,12 @@ function Write-BenchmarkMeta {
     $tmp = "$benchmarkMetadata.tmp-$PID"
     $benchmarkMeta | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $tmp -Encoding UTF8
     if (Test-Path -LiteralPath $benchmarkMetadata) {
-        [IO.File]::Replace($tmp,$benchmarkMetadata,$null)
+        # Windows PowerShell binds a null string argument as an empty path.
+        # Give File.Replace a real temporary backup, then remove it only
+        # after the atomic replacement has succeeded.
+        $previous = "$benchmarkMetadata.previous-$PID-" + [Guid]::NewGuid().ToString('N')
+        [IO.File]::Replace($tmp,$benchmarkMetadata,$previous)
+        Remove-Item -LiteralPath $previous
     } else {
         [IO.File]::Move($tmp,$benchmarkMetadata)
     }
