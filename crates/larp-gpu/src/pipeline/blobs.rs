@@ -762,6 +762,7 @@ fn send(job: Job) -> bool {
                 use windows::Win32::System::Threading::*;
                 let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
             }
+            crate::cpu_tune::background("pipeline-blob-writer");
             for job in jobs {
                 match job {
                     Job::Entry { dir, pending, name, blob, replace } => {

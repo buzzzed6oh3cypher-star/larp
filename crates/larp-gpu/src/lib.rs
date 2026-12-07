@@ -16,6 +16,8 @@
 //! `present` (swap chain).
 
 mod submitzones;
+mod cpu_tune;
+mod wide_jobs;
 pub mod framewaits;
 #[cfg(feature = "aftermath")]
 mod aftermath;

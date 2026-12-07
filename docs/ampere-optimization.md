@@ -47,3 +47,7 @@ Choose one independent test using the normal launch wrapper:
 Benchmark PresentMon 1% and 0.1% lows, displayed durations, VRAM headroom,
 rendering correctness, and device-loss events on the same route before
 attributing gains or promoting any experiment.
+
+## CPU-focused revision (Alder Lake)
+
+The default cpu-balanced profile restores the prior eight-recording-thread and default Reflex sleep behavior while preserving 3977 MiB streaming budget when default, bounded world pipeline retention, six preload workers, eight DirectStorage workers, DRED and hitch telemetry. The experimental async-compute and lookup caches remain selectable. CPU-set selection is limited to the background pipeline blob writer (LARP_CPU_HYBRID=1); rendering, submission, relay, resource destruction and critical memory work remain under normal Windows scheduling. Homogeneous CPUs, Wine and failed topology queries fall back without pinning. The new FIFO memory job queue removes a second per-job heap allocation and replaces per-job completion mutex acquisition with atomic decrement plus notification at batch completion. Existing job dependencies and GPU fences remain unchanged. cpu-control disables E-core selection; cpu-wide-2 and cpu-wide-3 independently reduce refresh-worker count from the i5-12600KF default of four; cpu-profile enables non-serializing LARP_CARD_TIMES for a separate diagnostic run. These are experiments until matched-route benchmarks confirm gains.
