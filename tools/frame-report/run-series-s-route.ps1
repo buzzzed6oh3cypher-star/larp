@@ -83,7 +83,19 @@ function Get-TitleWindow {
     $h = $p.MainWindowHandle
     $owner = [uint32]0
     if ($h -eq [IntPtr]::Zero -or [LarpRouteClose]::GetWindowThreadProcessId($h,[ref]$owner) -eq 0 -or
-        $owner -ne [uint32]$p.Id -or [LarpRouteClose]::GetPropW($h,'larp.wndproc') -eq [IntPtr]::Zero) {
+        $owner -ne [uint32]$p.Id) {
+        throw 'No verified title-owned window. No close sent.'
+    }
+    # v1.2.4 uses a process-local hook map rather than a Win32 property.
+    # Check the most recent lifecycle marker for this exact HWND, with
+    # the existing property as a compatibility check for older builds.
+    $hookPattern = "title window: lifecycle hook (installed|removed) hwnd=$($h.ToInt64())\b"
+    $hook = @(Select-String -Path $logs -SimpleMatch 'title window: lifecycle hook ' | ForEach-Object {$_.Line -replace '\x1b\[[0-9;]*m',''} | Where-Object {$_ -match $hookPattern} | Sort-Object | Select-Object -Last 1)
+    if ($hook.Count -gt 0) {
+        if ($hook[0] -notmatch 'lifecycle hook installed') {
+            throw 'Title window lifecycle hook has been removed. No close sent.'
+        }
+    } elseif ([LarpRouteClose]::GetPropW($h,'larp.wndproc') -eq [IntPtr]::Zero) {
         throw 'No verified lifecycle-hooked title window. No close sent.'
     }
     return $h
