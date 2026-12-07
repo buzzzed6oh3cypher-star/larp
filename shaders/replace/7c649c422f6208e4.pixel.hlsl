@@ -138,6 +138,16 @@ Texture2DArray<float4> heap_tex2darr(uint i) { Texture2DArray<float4> r = Resour
 // The console's v_max_f32 of 0 and x as the translation gives it: +0 for +-0 and a NaN, x above 0.
 float max_zero(float x) { return x > 0.0f ? x : 0.0f; }
 
+// Keep finite color values, including negative channels. The final LUT needs
+// a finite logarithm: an invalid scene-referred channel falls back to zero,
+// and a nonpositive logarithm argument maps below the LUT's normal domain.
+// Based on larpcity/larp PR #1418; not a general reflection-path correction.
+float finite_color(float x) { return isfinite(x) ? x : 0.0f; }
+float safe_lut_log2(float x) {
+    float r = (x > 0.0f && isfinite(x)) ? log2(x) : -126.0f;
+    return isfinite(r) ? r : -126.0f;
+}
+
 static float4 gl_FragCoord;
 static float4 TEXCOORD;
 static float TEXCOORD_1;
@@ -970,13 +980,13 @@ void frag_main()
             _3087 = _2821;
             _3088 = _2822;
         }
-        precise float _201 = 0.00310505204834043979644775390625f + asfloat(_3087);
-        precise float _202 = 0.00310505204834043979644775390625f + asfloat(_3088);
-        precise float _203 = 0.00310505204834043979644775390625f + asfloat(_3086);
+        precise float _201 = 0.00310505204834043979644775390625f + finite_color(asfloat(_3087));
+        precise float _202 = 0.00310505204834043979644775390625f + finite_color(asfloat(_3088));
+        precise float _203 = 0.00310505204834043979644775390625f + finite_color(asfloat(_3086));
         uint _3095 = (((_499 + 96u) >> 5u) << 2u);
         uint _3100 = _9.Load(_3095);
         uint _3101 = min(_3100, NULL_SLOT);
-        float4 _3131 = heap_tex3d(min(_9.Load(((_499 + 576u) >> 5u) << 2u), NULL_SLOT)).SampleLevel(_13, float3(mad(0.069264076650142669677734375f, log2(_201), 0.5922052860260009765625f), mad(0.069264076650142669677734375f, log2(_203), 0.5922052860260009765625f), mad(0.069264076650142669677734375f, log2(_202), 0.5922052860260009765625f)), 0.0f);
+        float4 _3131 = heap_tex3d(min(_9.Load(((_499 + 576u) >> 5u) << 2u), NULL_SLOT)).SampleLevel(_13, float3(mad(0.069264076650142669677734375f, safe_lut_log2(_201), 0.5922052860260009765625f), mad(0.069264076650142669677734375f, safe_lut_log2(_203), 0.5922052860260009765625f), mad(0.069264076650142669677734375f, safe_lut_log2(_202), 0.5922052860260009765625f)), 0.0f);
         float _3132 = _3131.x;
         float _3134 = _3131.y;
         float _3136 = _3131.z;
