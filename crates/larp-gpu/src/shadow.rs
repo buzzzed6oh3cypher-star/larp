@@ -1669,6 +1669,11 @@ pub(crate) fn memory_line() {
         started.saturating_sub(finished),
         waiting,
     );
+    let (slab_live, slab_kept, slab_placed) = crate::ownedslab::usage();
+    if slab_placed != 0 {
+        tracing::info!(slab_live_bytes=slab_live, slab_kept_bytes=slab_kept, slab_placed,
+            "  GPU-owned shared buffer heaps");
+    }
     tracing::info!(
         "  windows of title memory outside buffers {} alive {} MB ({} MB mapped in the card's memory), {} of them {} MB \
          held beside their table, {} of them {} MB shown by a view slot, {} let go so far {} MB",
@@ -1983,7 +1988,9 @@ impl Shadow {
     /// A buffer of the title's alias pool is placed in the pool's heap
     /// where its host copies share memory (`crate::poolheap`): its bytes
     /// are then another resource's outside its own passes, as on the
-    /// console, and it is not zeroed.
+    /// console, and it is not zeroed. Another copy of 1 MiB or less is
+    /// placed in a heap shared with other such copies, in a range never
+    /// placed before (`crate::ownedslab`), so it is still zeroed.
     fn owned_copy(start: u64, len: u64, window: bool) -> Option<Shadow> {
         let size = len.next_multiple_of(1 << 16);
         let pooled = if window { None } else { crate::poolheap::buffer(start as usize, size) }.and_then(|(heap, offset)| {
@@ -1992,6 +1999,13 @@ impl Shadow {
                 crate::poolheap::refused();
             }
             buffer
+        });
+        // Else placed with other copies (`crate::ownedslab`), zeroed as a
+        // committed buffer is.
+        let pooled = pooled.or_else(|| {
+            let (heap, offset, placed) = crate::ownedslab::place(size)?;
+            let buffer = host()?.owned_title_buffer(size, Some((&heap, offset)))?;
+            crate::ownedslab::attach(&buffer, heap, placed).then_some(buffer)
         });
         let buffer = match pooled {
             Some(buffer) => buffer,
@@ -2022,6 +2036,11 @@ impl Shadow {
             "host copy: of memory the GPU owns, made in the card's memory"
         );
         Some(shadow)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn owned_copy_for_test(start: u64, len: u64) -> Option<Shadow> {
+        Self::owned_copy(start, len, false)
     }
 
     /// Whether the memory is the GPU's (`crate::regions::owned`): the

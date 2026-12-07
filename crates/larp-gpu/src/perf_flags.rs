@@ -36,6 +36,20 @@ pub(crate) fn opt_copy_batch() -> bool {
 }
 
 #[inline]
+pub(crate) fn opt_owned_slab() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    // Opt-in while the allocator is being validated on native Windows.
+    *ON.get_or_init(|| {
+        let on = std::env::var("LARP_OPT_OWNED_SLAB").is_ok_and(|v| {
+            let v = v.trim();
+            v == "1" || v.eq_ignore_ascii_case("on")
+        });
+        tracing::info!(on, "perf: shared GPU-owned buffer heaps (LARP_OPT_OWNED_SLAB)");
+        on
+    })
+}
+
+#[inline]
 pub(crate) fn opt_view_mirror() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     env_bool(&ON, "LARP_OPT_VIEW_MIRROR", "descriptor view mirror fast path")
