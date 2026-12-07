@@ -5713,14 +5713,16 @@ fn touches_other(
 fn join_ranges(ranges: &mut Vec<(usize, usize)>, more: impl IntoIterator<Item = (usize, usize)>) {
     ranges.extend(more.into_iter().filter(|r| r.0 < r.1));
     ranges.sort_unstable();
-    let mut out: Vec<(usize, usize)> = Vec::with_capacity(ranges.len());
-    for &(from, to) in ranges.iter() {
-        match out.last_mut() {
-            Some(last) if from <= last.1 => last.1 = last.1.max(to),
-            _ => out.push((from, to)),
+    // dedup_by passes the later item first and the retained item second.
+    // Merge directly into the existing allocation, including touching ranges.
+    ranges.dedup_by(|next, last| {
+        if next.0 <= last.1 {
+            last.1 = last.1.max(next.1);
+            true
+        } else {
+            false
         }
-    }
-    *ranges = out;
+    });
 }
 
 /// `(owner, from, to)` ranges joined per `owner` where they overlap or touch.
@@ -5730,14 +5732,75 @@ fn join_copy_ranges(
 ) {
     ranges.extend(more.into_iter().filter(|r| r.1 < r.2));
     ranges.sort_unstable();
-    let mut out: Vec<(usize, usize, usize)> = Vec::with_capacity(ranges.len());
-    for &(owner, from, to) in ranges.iter() {
-        match out.last_mut() {
-            Some(last) if last.0 == owner && from <= last.2 => last.2 = last.2.max(to),
-            _ => out.push((owner, from, to)),
+    // Preserve owner boundaries and the exact same ordering and union.
+    ranges.dedup_by(|next, last| {
+        if next.0 == last.0 && next.1 <= last.2 {
+            last.2 = last.2.max(next.2);
+            true
+        } else {
+            false
+        }
+    });
+}
+
+#[cfg(test)]
+mod range_merge_tests {
+    use super::{join_ranges, join_copy_ranges};
+
+    #[test]
+    fn joins_adjacent_nested_and_overlapping_ranges() {
+        let mut v = vec![(20, 30), (2, 5)];
+        join_ranges(&mut v, [(5, 8), (4, 6), (8, 20), (50, 55), (9, 9), (12, 10)]);
+        assert_eq!(v, [(2, 30), (50, 55)]);
+    }
+
+    #[test]
+    fn never_combines_different_owners() {
+        let mut v = vec![(2, 20, 30), (1, 3, 8)];
+        join_copy_ranges(&mut v, [(2, 8, 20), (1, 8, 20), (0, 3, 10), (2, 7, 7)]);
+        assert_eq!(v, [(0, 3, 10), (1, 3, 20), (2, 8, 30)]);
+    }
+
+    #[test]
+    fn equivalent_to_previous_merge_and_retains_capacity() {
+        let mut seed = 0x1234_5678_u64;
+        for _ in 0..256 {
+            let mut generate = || {
+                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+                ((seed >> 32) % 128) as usize
+            };
+            let input: Vec<_> = (0..128).map(|_| (generate() % 5, generate(), generate())).collect();
+            let mut expected: Vec<(usize, usize, usize)> = Vec::new();
+            let mut valid = input.clone();
+            valid.retain(|&(_, a, b)| a < b);
+            valid.sort_unstable();
+            for (owner, from, to) in valid {
+                match expected.last_mut() {
+                    Some(last) if last.0 == owner && from <= last.2 => last.2 = last.2.max(to),
+                    _ => expected.push((owner, from, to)),
+                }
+            }
+            let mut actual = Vec::with_capacity(256);
+            let capacity = actual.capacity();
+            join_copy_ranges(&mut actual, input.iter().copied());
+            assert_eq!(actual, expected);
+            assert_eq!(actual.capacity(), capacity);
+            let mut expected_plain: Vec<(usize, usize)> = Vec::new();
+            let mut plain: Vec<_> = input.iter().filter_map(|&(_, a, b)| (a < b).then_some((a,b))).collect();
+            plain.sort_unstable();
+            for (from, to) in plain {
+                match expected_plain.last_mut() {
+                    Some(last) if from <= last.1 => last.1 = last.1.max(to),
+                    _ => expected_plain.push((from, to)),
+                }
+            }
+            let mut actual_plain = Vec::with_capacity(256);
+            let capacity = actual_plain.capacity();
+            join_ranges(&mut actual_plain, input.iter().map(|&(_, a,b)| (a,b)));
+            assert_eq!(actual_plain, expected_plain);
+            assert_eq!(actual_plain.capacity(), capacity);
         }
     }
-    *ranges = out;
 }
 
 /// Whether anything is in the air.
