@@ -19,3 +19,31 @@ The normal release now logs existing queue occupancy, inter-queue dependency wai
 For shader investigation, use a separate diagnostics-feature build with LARP_GPU_TIMING set only during a dedicated short trace. This serializes lists and changes their overlap, so do not compare its FPS directly with normal gameplay. Use the recorded shader/pipeline identities to investigate specific hot operations before altering shader translation.
 
 Rollback: retain the preceding executable, launcher, shader assets and manifest; never overwrite saves or clear the original cache.
+
+## Stutter-focused experimental profile
+
+The default `smooth` profile enables the existing bounded world-load retention,
+texture lookup cache and weak shadow memo; selects five recording threads so the
+eight-thread patch does not disable the title's async compute; skips Reflex
+pre-tick sleep; and, when the existing stream budget is default, passes
+`--stream-budget 3977` (MiB), no higher than the Series S title's original pool.
+On Series X this is a cap, not a restoration of its original larger pool.
+Explicit options.ini stream budgets take precedence. The higher budget may
+increase residency pressure, and the five-thread and cache changes have not
+been gameplay-validated on this Windows RTX 3080.
+
+Every profile enables LARP_HITCH_TELEMETRY. It records counts of inter-present
+gaps >=50/75/100 ms and up to the four worst per existing five-second log
+window, using snapshots of existing process counters. Counter deltas are
+approximate and may include work from other threads/frames or omit work across
+report resets; durations are not additive critical-path time. Queue counters
+may be credited when an idle/wait stretch ends. No additional GPU fences,
+per-draw locks, shader changes or unsafe synchronization shortcuts are added.
+
+Choose one independent test using the normal launch wrapper:
+`series-s.cmd -AmpereProfile stream-budget`, `async-compute`,
+`reflex-overlap`, `world-retention`, `texture-cache`, or `shadow-cache`.
+`memory-aware` restores the prior profile behavior with hitch telemetry.
+Benchmark PresentMon 1% and 0.1% lows, displayed durations, VRAM headroom,
+rendering correctness, and device-loss events on the same route before
+attributing gains or promoting any experiment.

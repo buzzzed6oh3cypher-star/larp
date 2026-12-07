@@ -13251,6 +13251,36 @@ impl Plots {
     }
 }
 
+mod hitch;
+
+fn hitch_enabled() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| larp_core::switch::on("LARP_HITCH_TELEMETRY"))
+}
+
+/// Snapshot already-maintained process counters; no new work in draw,
+/// allocator or fence hot paths. Periodic reports can reset them.
+fn hitch_counters() -> hitch::Counters {
+    let pager = crate::pager::hitch_counters();
+    [
+        crate::draw::drawn(),
+        crate::draw::dropped_now(),
+        SUBMISSION_US[0].load(Ordering::Relaxed),
+        SUBMISSION_US[1].load(Ordering::Relaxed),
+        PREPARING[0].load(Ordering::Relaxed),
+        COPY_BACK[0].load(Ordering::Relaxed),
+        CARD_CLOCK_US[0].load(Ordering::Relaxed),
+        CARD_CLOCK_US[2].load(Ordering::Relaxed),
+        CARD_CLOCK_US[3].load(Ordering::Relaxed),
+        CARD_CLOCK_US[4].load(Ordering::Relaxed),
+        CARD_CLOCK_US[5].load(Ordering::Relaxed),
+        LATE_STATS[12].load(Ordering::Relaxed),
+        LATE_WAITED[WHY_FENCE].load(Ordering::Relaxed),
+        crate::reflex::hitch_slept_us(),
+        pager[0], pager[1], pager[2], pager[3],
+    ]
+}
+
 /// The frame rate, shown in the window's caption every second and logged
 /// every few seconds.
 struct Meter {
@@ -13267,6 +13297,7 @@ struct Meter {
     /// ([`Meter::intervals_line`]).
     presented: Option<std::time::Instant>,
     intervals: Vec<u32>,
+    hitch: Option<hitch::Trace>,
     /// The caption the window had, once read.
     caption: Option<Vec<u16>>,
     plots: Plots,
@@ -13283,6 +13314,7 @@ impl Meter {
             logged: now,
             presented: None,
             intervals: Vec::new(),
+            hitch: hitch_enabled().then(|| hitch::Trace::new(hitch_counters())),
             caption: None,
             plots: Plots::new(),
         }
@@ -13321,11 +13353,39 @@ impl Meter {
         self.intervals = times;
     }
 
+    fn hitch_line(&mut self) {
+        let Some(trace) = self.hitch.as_mut() else { return };
+        let (counts, worst) = trace.take();
+        if counts[0] == 0 { return; }
+        tracing::info!(
+            "hitches since last report: >=50 ms {}, >=75 ms {}, >=100 ms {}; up to four worst gaps below",
+            counts[0], counts[1], counts[2],
+        );
+        let now = std::time::Instant::now();
+        for s in worst.into_iter().flatten() {
+            let c = s.counters;
+            tracing::info!(
+                "hitch sample: frame {} gap {:.2} ms, ended {:.1} ms before report; draws {} dropped {};                  preparing {:.2} ms submission GPU wait {:.2} ms copying {:.2} ms copying back {:.2} ms;                  queue idle {:.2} ms submit wait {:.2} ms overlap {:.2} ms graphics dependency {:.2} ms compute dependency {:.2} ms;                  flight settle wait {:.2} ms (fence {:.2} ms); Reflex sleep {:.2} ms;                  stream refusals budget {} arena {} commit/decommit {:.2} ms storage checks {:.2} ms; pipelines making {}",
+                s.frame, s.us as f64 / 1e3, now.saturating_duration_since(s.at).as_secs_f64() * 1e3,
+                c[0], c[1], c[2] as f64 / 1e3, c[3] as f64 / 1e3, c[4] as f64 / 1e3, c[5] as f64 / 1e3,
+                c[6] as f64 / 1e3, c[7] as f64 / 1e3, c[8] as f64 / 1e3, c[9] as f64 / 1e3, c[10] as f64 / 1e3,
+                c[11] as f64 / 1e3, c[12] as f64 / 1e3, c[13] as f64 / 1e3,
+                c[14], c[15], c[16] as f64 / 1e6, c[17] as f64 / 1e6, s.pipelines,
+            );
+        }
+    }
+
     /// Counts a presented frame.
     fn frame(&mut self, hwnd: HWND) {
         let now = std::time::Instant::now();
         if let Some(before) = self.presented.replace(now) {
-            self.intervals.push((now - before).as_micros().min(u128::from(u32::MAX)) as u32);
+            let gap = now - before;
+            self.intervals.push(gap.as_micros().min(u128::from(u32::MAX)) as u32);
+            if let Some(trace) = self.hitch.as_mut() {
+                trace.observe(now, gap, hitch_counters(), crate::pipeline::making() as u64);
+            }
+        } else if let Some(trace) = self.hitch.as_mut() {
+            trace.rebase(hitch_counters());
         }
         #[cfg(feature = "diagnostics")]
         tracing::trace!(target: "larp_gpu::frame", token = crate::frame::current(), "present: counted");
@@ -13510,6 +13570,7 @@ impl Meter {
             // line, not the last second's `frames`.
             let line_frames = std::mem::take(&mut self.line_frames) as f64;
             self.intervals_line();
+            self.hitch_line();
             #[cfg(feature = "diagnostics")]
             crate::descriptor::makings_line();
             #[cfg(feature = "diagnostics")]
@@ -13648,6 +13709,11 @@ impl Meter {
                     );
                 }
             }
+        }
+        // The periodic reports above reset counters; start the next gap
+        // from a fresh snapshot, without consuming any of those counters.
+        if let Some(trace) = self.hitch.as_mut() {
+            trace.rebase(hitch_counters());
         }
         if self.caption.is_none() {
             // The window's own text, read without a message.

@@ -1053,6 +1053,11 @@ static BREACHES: AtomicU64 = AtomicU64::new(0);
 /// Bytes of the arena committed now.
 static COMMITTED: AtomicU64 = AtomicU64::new(0);
 
+/// Non-destructive observations for the bounded present-gap sampler.
+pub(crate) fn hitch_counters() -> [u64; 4] {
+    [REFUSED_BUDGET, REFUSED_ROOM, SYSTEM_NS, IN_FLIGHT_NS].map(|i| FRAME[i].load(Relaxed))
+}
+
 fn add(i: usize, n: u64) {
     FRAME[i].fetch_add(n, Relaxed);
 }

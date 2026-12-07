@@ -340,6 +340,11 @@ fn submitting() -> std::sync::MutexGuard<'static, Submitting> {
 static SLEEPS: AtomicU64 = AtomicU64::new(0);
 static SLEPT_US: AtomicU64 = AtomicU64::new(0);
 static LONGEST_US: AtomicU64 = AtomicU64::new(0);
+/// Sleep microseconds since the existing report reset the count.
+pub(crate) fn hitch_slept_us() -> u64 {
+    SLEPT_US.load(Relaxed)
+}
+
 static OF_A_TICK: AtomicU64 = AtomicU64::new(0);
 static OF_THEIR_OWN: AtomicU64 = AtomicU64::new(0);
 static NOT_BEGUN: AtomicU64 = AtomicU64::new(0);
