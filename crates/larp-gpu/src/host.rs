@@ -16967,6 +16967,19 @@ pub(crate) mod pix_test_support {
 
         host_list.pix_begin_event("Frame");
         host_list.pix_set_marker("Checkpoint");
+        // With DRED enabled, SetMarker is also a breadcrumb note. Validate
+        // that the marker actually sent to D3D12 matches that note.
+        let marker = if dred_on() { "pix: Checkpoint" } else { "Checkpoint" };
+        {
+            let notes = host_list.notes.lock().unwrap();
+            if dred_on() {
+                assert_eq!(notes.len(), 1);
+                assert_eq!(notes[0].0, "pix: Checkpoint");
+                assert!(notes[0].1.is_none());
+            } else {
+                assert!(notes.is_empty());
+            }
+        }
         host_list.pix_begin_event("GBuffer");
         host_list.pix_begin_event("Opaque");
         assert_eq!(host_list.pix_depth(), 3);
@@ -16984,7 +16997,7 @@ pub(crate) mod pix_test_support {
             *log.ops.lock().unwrap(),
             vec![
                 MockListPixOp::BeginEvent("Frame".to_owned()),
-                MockListPixOp::SetMarker("Checkpoint".to_owned()),
+                MockListPixOp::SetMarker(marker.to_owned()),
                 MockListPixOp::BeginEvent("GBuffer".to_owned()),
                 MockListPixOp::BeginEvent("Opaque".to_owned()),
                 MockListPixOp::EndEvent,
