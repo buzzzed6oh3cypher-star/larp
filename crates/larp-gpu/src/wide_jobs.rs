@@ -66,6 +66,16 @@ pub(crate) fn next(batches: &mut VecDeque<Batch>) -> Option<Queued> {
     }
     None
 }
+/// A submitting caller helps the FIFO only while its own batch is outstanding.
+/// Once its writes are visible, leave other batches to their callers/workers.
+/// Call under the queue lock, so a completed caller does not claim more work.
+pub(crate) fn next_for(batches: &mut VecDeque<Batch>, own: &Completion) -> Option<Queued> {
+    if own.remaining() == 0 {
+        return None;
+    }
+    next(batches)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -114,6 +124,26 @@ mod tests {
                 assert!(q.lock().unwrap().is_empty());
             }
         }
+    }
+    #[test]
+    fn completed_caller_leaves_foreign_work_pending() {
+        let own = Completion::new(1);
+        let other = Completion::new(1);
+        let count = Arc::new(AtomicUsize::new(0));
+        let seen = count.clone();
+        let mut q = VecDeque::from([
+            Batch::new(1, vec![Box::new(|| {}) as Job], own.clone()),
+            Batch::new(2, vec![Box::new(move || { seen.fetch_add(1, Relaxed); }) as Job], other.clone()),
+        ]);
+        next_for(&mut q, &own).unwrap().run();
+        own.wait();
+        assert!(next_for(&mut q, &own).is_none());
+        assert_eq!(other.remaining(), 1);
+        assert_eq!(count.load(Relaxed), 0);
+        next_for(&mut q, &other).unwrap().run();
+        other.wait();
+        assert_eq!(count.load(Relaxed), 1);
+        assert!(q.is_empty());
     }
     #[test]
     fn empty_completion() {
