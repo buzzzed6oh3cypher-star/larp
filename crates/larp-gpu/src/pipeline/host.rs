@@ -839,6 +839,10 @@ impl HostPipeline {
                 },
             )
         };
+        // Borrow the exact translated DXIL bytes used by the D3D12 description.
+        // Hashing these slices preserves existing pipeline cache keys without
+        // allocating and copying every shader stage.
+        let dxil = |i: usize| code_slice(stages.get(i).and_then(|&(s, _, quad)| translation(s, quad)));
         if compute.is_some() {
             let desc = D3D12_COMPUTE_PIPELINE_STATE_DESC {
                 // SAFETY: a borrowed pointer the description never releases.
@@ -846,7 +850,7 @@ impl HostPipeline {
                 CS: code(0),
                 ..Default::default()
             };
-            let name = super::blobs::name("compute", &root_blob, &[&code_bytes(&code(0))], "");
+            let name = super::blobs::name("compute", &root_blob, &[dxil(0)], "");
             // Before the host compiles it: a crash in the driver's compiler
             // leaves this line without the "made" line after it.
             tracing::trace!(?shaders, "host pipeline: creating");
@@ -913,7 +917,7 @@ impl HostPipeline {
             let name = super::blobs::name(
                 "mesh triangles",
                 &root_blob,
-                &[&code_bytes(&code(0)), &code_bytes(&code(1))],
+                &[dxil(0), dxil(1)],
                 &state,
             );
             // Before the host compiles it: a crash in the driver's compiler
@@ -1000,13 +1004,13 @@ impl HostPipeline {
             Some(gs) => super::blobs::name(
                 "graphics rectangles",
                 &root_blob,
-                &[&code_bytes(&code(0)), &code_bytes(&code(1)), &gs[..]],
+                &[dxil(0), dxil(1), &gs[..]],
                 &state,
             ),
             None => super::blobs::name(
                 "graphics",
                 &root_blob,
-                &[&code_bytes(&code(0)), &code_bytes(&code(1))],
+                &[dxil(0), dxil(1)],
                 &state,
             ),
         };
@@ -1321,13 +1325,60 @@ fn mesh_pipeline(
     }
 }
 
-/// The bytes of shader code (none for an absent stage).
-fn code_bytes(code: &D3D12_SHADER_BYTECODE) -> Vec<u8> {
-    if code.pShaderBytecode.is_null() {
-        return Vec::new();
+/// The bytes of shader code, borrowed from the translation (empty for an absent stage).
+fn code_slice(t: Option<&Translated>) -> &[u8] {
+    t.map_or(&[], |t| &t.host.dxil[..])
+}
+
+#[cfg(test)]
+mod borrowed_cache_key_tests {
+    use super::{D3D12_SHADER_BYTECODE, code_slice};
+
+    #[test]
+    fn borrowed_and_copied_shader_bytes_keep_pipeline_keys_identical() {
+        let vs: Vec<u8> = (0..4096u32).map(|i| (i * 31 % 251) as u8).collect();
+        let ps: Vec<u8> = (0..777u32).map(|i| (i * 7 % 13) as u8).collect();
+        let root = [9u8, 8, 7];
+        let gs = [5u8; 33];
+        // Model the original extraction from D3D12_SHADER_BYTECODE exactly,
+        // including a default description when the stage is absent.
+        let copied = |code: Option<&[u8]>| -> Vec<u8> {
+            let desc = code.map_or(D3D12_SHADER_BYTECODE::default(), |c| D3D12_SHADER_BYTECODE {
+                pShaderBytecode: c.as_ptr().cast(),
+                BytecodeLength: c.len(),
+            });
+            if desc.pShaderBytecode.is_null() {
+                return Vec::new();
+            }
+            // SAFETY: the input slice remains alive for the duration of this copy.
+            unsafe { std::slice::from_raw_parts(desc.pShaderBytecode.cast::<u8>(), desc.BytecodeLength) }.to_vec()
+        };
+        for (kind, code, state) in [
+            ("compute", vec![Some(&vs[..])], ""),
+            ("graphics", vec![Some(&vs[..]), Some(&ps[..])], "state"),
+            ("graphics", vec![Some(&vs[..]), None], "state"),
+            ("graphics", vec![Some(&vs[..]), Some(&ps[..])], "state quad mask"),
+            ("mesh triangles", vec![Some(&ps[..]), Some(&vs[..])], "mesh state"),
+        ] {
+            let borrowed: Vec<&[u8]> = code.iter().map(|c| c.unwrap_or(&[])).collect();
+            let copies: Vec<Vec<u8>> = code.iter().map(|&c| copied(c)).collect();
+            let copies: Vec<&[u8]> = copies.iter().map(|c| c.as_slice()).collect();
+            assert_eq!(
+                super::super::blobs::name(kind, &root, &borrowed, state),
+                super::super::blobs::name(kind, &root, &copies, state),
+                "{kind}"
+            );
+            let mut with_gs = borrowed.clone();
+            with_gs.push(&gs);
+            let mut copied_gs = copies.clone();
+            copied_gs.push(&gs);
+            assert_eq!(
+                super::super::blobs::name("graphics rectangles", &root, &with_gs, state),
+                super::super::blobs::name("graphics rectangles", &root, &copied_gs, state),
+            );
+        }
+        assert!(code_slice(None).is_empty());
     }
-    // SAFETY: a translation's own bytes, alive while its shader is.
-    unsafe { std::slice::from_raw_parts(code.pShaderBytecode.cast::<u8>(), code.BytecodeLength) }.to_vec()
 }
 
 fn root_signature(
