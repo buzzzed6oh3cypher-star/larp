@@ -109,16 +109,95 @@ impl Live {
 /// title clears a record it allocates, and so are they then.
 static TRACK: std::sync::RwLock<Option<std::collections::HashMap<usize, &'static [std::sync::atomic::AtomicU64; 6]>>> = std::sync::RwLock::new(None);
 
-/// Where record `entry` keeps pointer `kind` (0, 1) of queue slot `slot`
-/// (5 to 7).
-extern "C" fn track_cell(entry: usize, slot: usize, kind: usize) -> *const std::sync::atomic::AtomicU64 {
-    let at = ((slot - BUILT) * 2 + kind).min(5);
+// Cache only the address of the shared atomic cells, never their values.
+// TRACK never removes an entry; track_made resets those same cells.
+// Keep this bounded so a recording thread does not acquire an unbounded
+// second map of every texture it has ever seen.
+type TrackCells = &'static [std::sync::atomic::AtomicU64; 6];
+const TRACK_CACHE_SIZE: usize = 256;
+thread_local! {
+    static TRACK_CACHE: [std::cell::Cell<Option<(usize, TrackCells)>>; TRACK_CACHE_SIZE] =
+        const { [const { std::cell::Cell::new(None) }; TRACK_CACHE_SIZE] };
+}
+
+fn track_cache_slot(entry: usize) -> usize {
+    ((entry >> 4) ^ (entry >> 12) ^ (entry >> 20)) & (TRACK_CACHE_SIZE - 1)
+}
+
+fn shared_track_cells(entry: usize) -> TrackCells {
     if let Some(cells) = TRACK.read().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|map| map.get(&entry)) {
-        return &cells[at];
+        return *cells;
     }
     let mut map = TRACK.write().unwrap_or_else(|e| e.into_inner());
-    let cells = *map.get_or_insert_with(Default::default).entry(entry).or_insert_with(|| Box::leak(Box::new([const { std::sync::atomic::AtomicU64::new(0) }; 6])));
+    *map.get_or_insert_with(Default::default).entry(entry).or_insert_with(|| Box::leak(Box::new([const { std::sync::atomic::AtomicU64::new(0) }; 6])))
+}
+
+/// Where record `entry` keeps pointer `kind` (0, 1) of queue slot `slot`
+/// (5 to 7). The original shared lookup is used on every cache miss.
+extern "C" fn track_cell(entry: usize, slot: usize, kind: usize) -> *const std::sync::atomic::AtomicU64 {
+    let at = ((slot - BUILT) * 2 + kind).min(5);
+    let cells = TRACK_CACHE.try_with(|cache| {
+        let cached = &cache[track_cache_slot(entry)];
+        if let Some((key, cells)) = cached.get() {
+            if key == entry {
+                return cells;
+            }
+        }
+        let cells = shared_track_cells(entry);
+        cached.set(Some((entry, cells)));
+        cells
+    }).unwrap_or_else(|_| shared_track_cells(entry));
     &cells[at]
+}
+
+#[cfg(test)]
+mod track_cache_tests {
+    use super::*;
+
+    #[test]
+    fn repeated_access_and_other_threads_see_identical_cells() {
+        let entry = 0x10010;
+        let first = track_cell(entry, 5, 0) as usize;
+        assert_eq!(first, track_cell(entry, 5, 0) as usize);
+        assert_eq!(first, std::thread::spawn(move || track_cell(entry, 5, 0) as usize).join().unwrap());
+        assert_eq!(first, &shared_track_cells(entry)[0] as *const _ as usize);
+        assert_ne!(first, track_cell(entry, 5, 1) as usize);
+        assert_ne!(first, track_cell(entry, 6, 0) as usize);
+    }
+
+    #[test]
+    fn resetting_record_clears_cached_cells_on_all_threads() {
+        let entry = 0x20020;
+        let cells = shared_track_cells(entry);
+        let sync = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let worker_sync = sync.clone();
+        let worker = std::thread::spawn(move || {
+            let before = track_cell(entry, 7, 1);
+            cells[5].store(99, Ordering::Relaxed);
+            worker_sync.wait();
+            worker_sync.wait();
+            assert_eq!(before, track_cell(entry, 7, 1));
+            assert_eq!(cells[5].load(Ordering::Relaxed), 0);
+        });
+        sync.wait();
+        for cell in cells { cell.store(99, Ordering::Relaxed); }
+        track_made(entry, 0);
+        sync.wait();
+        worker.join().unwrap();
+        assert!(cells.iter().all(|cell| cell.load(Ordering::Relaxed) == 0));
+    }
+
+    #[test]
+    fn collisions_fall_back_to_the_correct_shared_entry() {
+        let first = 0x30030;
+        let other = (1..=4096).map(|i| first + i * 16)
+            .find(|&key| track_cache_slot(key) == track_cache_slot(first)).unwrap();
+        let before = track_cell(first, 6, 1);
+        let different = track_cell(other, 6, 1);
+        assert_ne!(before, different);
+        assert_eq!(before, track_cell(first, 6, 1));
+        assert_eq!(different, track_cell(other, 6, 1));
+    }
 }
 
 /// After the title cleared a record it just allocated (`entry`).
