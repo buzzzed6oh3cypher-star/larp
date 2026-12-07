@@ -2241,6 +2241,14 @@ fn create() -> windows::core::Result<Host> {
         let adapter = CreateDXGIFactory2::<IDXGIFactory4>(DXGI_CREATE_FACTORY_FLAGS(0))
             .and_then(|factory| factory.EnumAdapterByLuid::<IDXGIAdapter3>(device.GetAdapterLuid()))
             .ok();
+        // This experiment is restricted to native Windows NVIDIA devices.
+        // Do not use the hardware conversion on Wine or software/other GPUs.
+        let hw_f16_rtz = native && adapter
+            .as_ref()
+            .and_then(|a| a.GetDesc1().ok())
+            .is_some_and(|d| d.VendorId == 0x10DE);
+        larp_shader::emit::set_host_hw_f16_rtz(hw_f16_rtz);
+        tracing::info!(enabled = larp_shader::emit::host_uses_hw_f16_rtz(), "native NVIDIA RTZ half conversion");
         if native {
             set_windows_identity(adapter.as_ref().and_then(|adapter| windows_pipeline_identity(adapter, pix)));
         }

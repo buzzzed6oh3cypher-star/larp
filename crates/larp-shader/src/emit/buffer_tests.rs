@@ -1492,4 +1492,69 @@ mod gpu {
             assert_eq!(ops.iter().filter(|o| *o == name).count(), 1, "{ops:?}");
         }
     }
+
+    /// `v_cvt_pkrtz_f16_f32` lowered via hardware `dx.op.legacyF32ToF16`
+    /// matches the software `f16_bits(f, true)` path bit for bit across zero,
+    /// signed zero, rounding boundaries, overflow, infinities, subnormals, and
+    /// quiet/signaling NaNs with multiple payloads on the native NVIDIA GPU.
+    #[test]
+    fn hw_rtz_f16_matches_software_bit_for_bit() {
+        let body = [(0x2Fu32 << 25) | (2u32 << 9) | u32::from(vgpr(1))];
+        let sw_shader =
+            super::super::lower::with_host_hw_f16_rtz(false, || build_valu_cs(&body));
+        let hw_shader =
+            super::super::lower::with_host_hw_f16_rtz(true, || build_valu_cs(&body));
+        assert!(
+            hw_shader.dxil.len() < sw_shader.dxil.len(),
+            "hardware legacyF32ToF16 DXIL ({}) should be smaller than software ({})",
+            hw_shader.dxil.len(),
+            sw_shader.dxil.len()
+        );
+        let mut cases: Vec<[u32; 4]> = vec![
+            [0x0000_0000, 0x8000_0000, 0, 0], // (+0.0, -0.0)
+            [0x3F80_0000, 0xBF80_0000, 0, 0], // (+1.0, -1.0)
+            [0x3F7F_FFFF, 0xBF7F_FFFF, 0, 0], // just below ±1.0 -> 0x3bff, 0xbbff (RTZ)
+            [0x477F_E000, 0xC77F_E000, 0, 0], // ±65504.0 -> 0x7bff, 0xfbff
+            [0x4780_0000, 0xC780_0000, 0, 0], // ±65536.0 overflow -> 0x7bff, 0xfbff (RTZ)
+            [0x7F80_0000, 0xFF80_0000, 0, 0], // (+Inf, -Inf) -> 0x7c00, 0xfc00
+            [0x3800_0000, 0x3380_0000, 0, 0], // f16 subnormals 2^-15 (0x0200), 2^-24 (0x0001)
+            [0x0000_0001, 0x8000_0001, 0, 0], // ±f32 denormals -> +0.0, -0.0
+            [0x7FC0_0000, 0xFFC0_0000, 0, 0], // canonical ±qNaN -> 0x7e00, 0xfe00
+            [0x7FD5_4000, 0xFFEA_A000, 0, 0], // ±qNaN with non-zero top payload bits
+            [0x7F80_2000, 0xFFBF_E000, 0, 0], // ±sNaN with top payload bits
+            [0x7F80_0001, 0xFF80_0001, 0, 0], // ±sNaN with only low payload bits -> 0x7e00, 0xfe00
+        ];
+        // Exercise representative inputs across all f32 exponent ranges,
+        // both signs, and near the half rounding boundaries.
+        for exponent in 0..=255u32 {
+            let x = exponent << 23;
+            cases.push([x | 0x1fff, 0x8000_0000 | x | 0x2000, 0, 0]);
+            cases.push([x | 0x7f_ffff, 0x8000_0000 | x | 0x4000, 0, 0]);
+        }
+        let _one = super::super::host::GPU_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let host = match device(false) {
+            Ok(host) => host,
+            Err(e) => { eprintln!("RTZ hardware verification skipped: {e}"); return; }
+        };
+        // SAFETY: live DXGI factory/device, descriptor is returned by value.
+        let desc = unsafe {
+            let factory: IDXGIFactory4 = CreateDXGIFactory2(DXGI_CREATE_FACTORY_FLAGS(0)).unwrap();
+            factory.EnumAdapterByLuid::<IDXGIAdapter1>(host.device.GetAdapterLuid()).unwrap().GetDesc1().unwrap()
+        };
+        if desc.VendorId != 0x10de {
+            eprintln!("RTZ hardware verification skipped: not NVIDIA");
+            return;
+        }
+        let sw = run(&host, &sw_shader, &cases, None).expect("software RTZ dispatch");
+        let hw = run(&host, &hw_shader, &cases, None).expect("hardware RTZ dispatch");
+        assert_eq!(sw.len(), cases.len());
+        assert_eq!(hw.len(), cases.len());
+        for ((case, got), want) in cases.iter().zip(hw).zip(sw) {
+            assert_eq!(got, want,
+                "NVIDIA RTZ mismatch for ({:#010x}, {:#010x}): got {got:#010x}, want {want:#010x}", case[0], case[1]);
+        }
+        let name = String::from_utf16_lossy(&desc.Description);
+        println!("NVIDIA RTZ HARDWARE VERIFIED: {} ({:04x}:{:04x}), {} pairs, DXIL {} -> {} bytes",
+            name.trim_end_matches('\0'), desc.VendorId, desc.DeviceId, cases.len(), sw_shader.dxil.len(), hw_shader.dxil.len());
+    }
 }
