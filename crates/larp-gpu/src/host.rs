@@ -2972,8 +2972,8 @@ fn record_twin_copy(
     }
 }
 
-/// Whether device-removed data is on (`LARP_D3D12_DRED`, in every
-/// build): the runtime keeps each list's commands by kind and how far the
+/// Whether device-removed data is on (`LARP_D3D12_DRED`, default on in
+/// this diagnostic branch): the runtime keeps each list's commands by kind and how far the
 /// card came in it, and names what a faulting address lies in. A diagnostics
 /// build notes every command for it ([`HostList::note_op`]); a build
 /// without, the program of each of the title's draws and dispatches
@@ -2981,7 +2981,7 @@ fn record_twin_copy(
 /// the card stood in.
 pub(crate) fn dred_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("LARP_D3D12_DRED").is_some())
+    *ON.get_or_init(|| larp_core::switch::on_or_default("LARP_D3D12_DRED", true))
 }
 
 /// Indirect mesh dispatches since the last frame line: the largest group
@@ -10363,7 +10363,14 @@ impl Host {
         // SAFETY: the outputs are the runtime's, valid while the device
         // lives; nodes are walked as linked, histories have their counts.
         unsafe {
-            if let Ok(fault) = dred.GetPageFaultAllocationOutput1()
+            let fault = dred.GetPageFaultAllocationOutput1();
+            let fault_query_ok = fault.is_ok();
+            if let Err(e) = &fault
+                && dred_on()
+            {
+                text.push_str(&format!("; page fault data unavailable ({e})"));
+            }
+            if let Ok(fault) = fault
                 && fault.PageFaultVA != 0
             {
                 let va = fault.PageFaultVA;
@@ -10422,15 +10429,14 @@ impl Host {
                 node = p.pNext;
             }
             text.push_str(&format!("; breadcrumbs (done/count, list) {progress:?}"));
-            // No list in flight and no faulting address: the GPU was not
-            // stopped in a command of ours. The removal came from outside the
-            // lists (the driver itself, e.g. NVIDIA's shader heap filled, or
-            // a reset), which a switch on what the lists do will not change.
+            // Empty breadcrumbs cannot establish where the failure originated.
+            // A failed page-fault query is not evidence of no page fault.
             if progress.is_empty() && fault_va.is_none() {
-                text.push_str(
-                    "; no list was in flight and no page fault: the device was removed outside our command \
-                     lists (on NVIDIA check the shader heap: larp.exe nv-profile)",
-                );
+                text.push_str(if fault_query_ok {
+                    "; no active command lists or faulting address reported by DRED; cause remains unknown"
+                } else {
+                    "; no command-list breadcrumbs reported; page fault data unavailable; cause remains unknown"
+                });
             }
             let mut plain = crumbs.pHeadAutoBreadcrumbNode;
             while let Some(p) = plain.as_ref() {

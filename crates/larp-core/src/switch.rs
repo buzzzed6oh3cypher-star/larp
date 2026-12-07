@@ -15,6 +15,18 @@ pub fn on(name: &str) -> bool {
     value_on(name, std::env::var_os(name).as_deref())
 }
 
+/// Read a switch with a default when the variable is absent.
+pub fn on_or_default(name: &str, default: bool) -> bool {
+    value_on_or_default(name, std::env::var_os(name).as_deref(), default)
+}
+
+fn value_on_or_default(name: &str, value: Option<&OsStr>, default: bool) -> bool {
+    match value {
+        None => default,
+        Some(value) => value_on(name, Some(value)),
+    }
+}
+
 /// Read a switch from a value already read, as [`on`] does; `name` is only
 /// for the warning.
 fn value_on(name: &str, value: Option<&OsStr>) -> bool {
@@ -51,11 +63,26 @@ fn said(value: Option<&OsStr>) -> Said<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Said, said, value_on};
+    use super::{Said, said, value_on, value_on_or_default};
     use std::ffi::OsStr;
 
     fn said_str(value: &str) -> Said<'_> {
         said(Some(OsStr::new(value)))
+    }
+
+    #[test]
+    fn explicit_switch_words_override_default() {
+        let read = |value: Option<&str>, default| {
+            value_on_or_default("LARP_TEST", value.map(OsStr::new), default)
+        };
+        assert!(read(None, true));
+        assert!(!read(None, false));
+        for value in ["0", "off", "false", "NO", "", " 0 "] {
+            assert!(!read(Some(value), true), "{value:?}");
+        }
+        for value in ["1", "on", "true", "YES", " 1 ", "unknown"] {
+            assert!(read(Some(value), false), "{value:?}");
+        }
     }
 
     #[test]
