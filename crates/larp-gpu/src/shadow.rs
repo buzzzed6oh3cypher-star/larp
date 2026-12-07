@@ -928,9 +928,10 @@ fn wide(jobs: Vec<Job>) {
     loop {
         let job = {
             let mut queue = workers.jobs.lock().unwrap_or_else(|e| e.into_inner());
-            // Whatever is at the head of the line.
+            // Help the FIFO until this caller's own work completes.
+            // Do not extend the critical path by draining unrelated work.
             let foreign = queue.front().is_some_and(|b| b.id != id);
-            let job = crate::wide_jobs::next(&mut queue);
+            let job = crate::wide_jobs::next_for(&mut queue, &left);
             if foreign && job.is_some() {
                 WIDE_POOL[6].fetch_add(1, Ordering::Relaxed);
             }
