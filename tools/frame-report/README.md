@@ -57,3 +57,32 @@ clock; its CPU-start timestamp is not the same event as this meter's
 timestamp. Do not equate present counts with genuine frame counts. Validate
 stream and event correspondence (especially with frame generation enabled)
 on actual gameplay before claiming agreement.
+
+## Series S fixed-route benchmark (Ampere installation)
+
+Adapted from LuhCEO/larpCEO's route armer. Use the installed standard
+`launch.ps1` and `ampere-profile.ps1`; these must be present and match the
+expected launcher structure. Copy the two PowerShell scripts and
+`frame_capture_report.py` together into the installation's bin folder,
+or run them from the source tree with explicit installation paths.
+
+    powershell -NoProfile -File launch-series-s-benchmark.ps1 -InstallRoot <installation> -OwnedSlab Off
+    powershell -NoProfile -File run-series-s-route.ps1 -RunDirectory <printed run directory> -PresentMonPath <PresentMon 2.6.1 executable> -Seconds 180
+
+Use On for the shared-buffer experiment and Off for its control; keep all
+other settings, route, cache and warm-up equivalent. The launcher uses
+Series S and cpu-reflex-overlap, preserves the installation's saved options
+and graphics, clears diagnostic GPU timestamps, and records title-frame
+QPC timestamps. Start the route only after pipelines finish and the driver
+is at the agreed in-world starting point. Follow the ARMED message. The
+PresentMon recording has small margins around the exact QPC route; both
+reports select intervals inside the same route, using their distinct events.
+GPU telemetry includes the recorder margins. The recorder runs elevated.
+
+The armer validates process identity, settings, logged FG/async-off state,
+allocator flag, cache completion and both data files before posting the
+lifecycle-hooked SC_CLOSE. It never force-kills Larp or stops another trace.
+Use -KeepOpen to omit shutdown. A failure leaves the game open where
+possible and retains data. Report errors or multiple title streams must be
+resolved before claiming a complete benchmark. The exact title and
+PresentMon results are not interchangeable; compare like metrics.
