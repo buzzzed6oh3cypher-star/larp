@@ -20,3 +20,40 @@ reconstructed from window percentiles. Boundaries select whole reports.
 Optional GPU columns need LARP_CARD_TIMES=1 and a matching frame count.
 The logger lists only the heaviest zones. A missing zone stays unknown and
 coverage counts reports containing each metric. Queue waits may overlap.
+
+## Exact title-frame intervals (opt-in)
+
+Set `LARP_FRAME_CAPTURE` to an absolute path to a new file before launching
+Larp directly. The launcher must pass the setting through after clearing
+the LARP environment. The file will not overwrite a prior capture. Each
+title-frame meter writes its Windows QPC timestamp and stream ID, 16 bytes
+per frame, with no forced disk flush. Normal gameplay with this option
+unset has no capture clock queries, locks or writes. Measure capture
+overhead separately before relying on the benchmark.
+
+    python frame_capture_report.py run.bin --list-streams
+    python frame_capture_report.py run.bin --stream 0 --start-qpc 12345678 --end-qpc 23456789
+
+Omit boundaries to summarize the entire selected stream, including loading
+and pauses. For gameplay comparisons, mark equivalent gameplay phases
+using QPC ticks (e.g. PowerShell's [Diagnostics.Stopwatch]::GetTimestamp()).
+Both endpoints of each interval must fall inside the inclusive-start,
+exclusive-end window. No interval is inferred between distinct presenters,
+or before the first or after the last timestamp.
+
+Average FPS is interval count divided by total elapsed time; lows are the
+inverse mean duration of the slowest ceil(N/100) and ceil(N/1000) intervals.
+All timing is computed from integer QPC ticks before conversion to seconds.
+The report gives sample counts, tail counts, maximum and spike counts.
+Fewer than 1000 intervals is flagged as a short sample. Check the Larp log
+for capture errors, check phase coverage, and verify normal exit: a file
+with a whole number of records does not prove that all frames were captured.
+
+The record is the existing title-frame meter's arrival, including pacing
+or waiting, not GPU completion or physical display. It does not count
+additional generated swap-chain presents. PresentMon 2.x with
+`--qpc_time` can provide a separate presentation trace on the same Windows
+clock; its CPU-start timestamp is not the same event as this meter's
+timestamp. Do not equate present counts with genuine frame counts. Validate
+stream and event correspondence (especially with frame generation enabled)
+on actual gameplay before claiming agreement.
