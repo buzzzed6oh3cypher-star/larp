@@ -9700,6 +9700,7 @@ impl Host {
         let _fed = crate::heapfeed::Submitting::to(queue);
         // The profiler's zones of the stages from here to the return.
         let _zones = crate::submitzones::submission();
+        let mut spikes = crate::submitzones::spikes::Submission::new(runs.len(), queue, own, late);
         #[cfg(feature = "diagnostics")]
         let called = std::time::Instant::now();
         #[cfg(feature = "diagnostics")]
@@ -9711,7 +9712,7 @@ impl Host {
         let mut submitted = self.submitted.lock().unwrap_or_else(|e| e.into_inner());
         #[cfg(feature = "diagnostics")]
         let locked = std::time::Instant::now();
-        crate::submitzones::to(crate::submitzones::Place::Plan);
+        spikes.to(crate::submitzones::Place::Plan);
         let was_working = working(true);
         submitting(1, runs.len());
         // Flights in the air ([`late`]): a submission that is waited for
@@ -9722,7 +9723,7 @@ impl Host {
         } else {
             PLANNED.with(|p| p.borrow_mut().clear());
         }
-        crate::submitzones::to(crate::submitzones::Place::Blocked);
+        spikes.to(crate::submitzones::Place::Blocked);
         if !late {
             self.settle(&mut submitted, WHY_SYNC);
         } else if let Some(why) = late_blocked(runs) {
@@ -9738,7 +9739,7 @@ impl Host {
                 self.settle(&mut submitted, why);
             }
         }
-        crate::submitzones::to(crate::submitzones::Place::Sweep);
+        spikes.to(crate::submitzones::Place::Sweep);
         tick();
         let behind = late && flying();
         // Before this submission counts as started: what the sweep lets go
@@ -9756,7 +9757,7 @@ impl Host {
             sweep();
             SWEPT.store(now_ms(), Ordering::Relaxed);
         }
-        crate::submitzones::to(crate::submitzones::Place::Begin);
+        spikes.to(crate::submitzones::Place::Begin);
         let behind = late && flying();
         // The slots that waited for a texture's host copy, before the
         // lists that may read them run.
@@ -9764,6 +9765,7 @@ impl Host {
         // The title's freed view slots whose lists have finished go back to its pool.
         crate::slotfree::send();
         let this_submission = STARTED.fetch_add(1, Ordering::AcqRel) + 1;
+        spikes.number(this_submission);
         // The graphics queue's work of this submission (its sends, and its
         // lists if they run there) goes behind a compute flight the title's
         // value waits before it wait for. Otherwise it waits for compute
@@ -9814,7 +9816,7 @@ impl Host {
         // wait for the card and the copy-back have their own places on the
         // frame line (one run showed them twice, "preparing" 250 ms for 135).
         let mut settled = std::time::Duration::ZERO;
-        crate::submitzones::to(crate::submitzones::Place::AskOnce);
+        spikes.to(crate::submitzones::Place::AskOnce);
         crate::vmcalls::set(crate::vmcalls::Phase::AskOnce);
         // One write-watch asking for everything the submission refreshes
         // (`crate::watch::ask_once`): per copy, the span of its refreshed
@@ -9902,7 +9904,7 @@ impl Host {
         let mut groups_of: Vec<usize> = Vec::with_capacity(runs.len());
         let any_waits = PLANNED.with(|p| p.borrow().values().any(|v| matches!(v, Planned::Wait(..))));
         for (i, list) in runs.iter().enumerate() {
-            crate::submitzones::to(crate::submitzones::Place::Steps);
+            spikes.to(crate::submitzones::Place::Steps);
             // Fills of this list to be done on the CPU once the flights
             // that write their bytes have landed ([`fill_late`]): waited
             // for here, with no list's steps under way.
@@ -9929,7 +9931,7 @@ impl Host {
                 }
             }
             list.run_deferred(&mut batch);
-            crate::submitzones::to(crate::submitzones::Place::Preludes);
+            spikes.to(crate::submitzones::Place::Preludes);
             firsts.push(lists.len());
             let repeat = list.repeat();
             if repeat.again
@@ -9976,12 +9978,12 @@ impl Host {
                 lists.push(Some(behind));
             }
         }
-        crate::submitzones::to(crate::submitzones::Place::Flush);
+        spikes.to(crate::submitzones::Place::Flush);
         batch.flush();
         batch.refreshes.reuse();
         batch.index.reuse();
         BATCH_POOL.with(|b| *b.borrow_mut() = batch);
-        crate::submitzones::to(crate::submitzones::Place::Snapshots);
+        spikes.to(crate::submitzones::Place::Snapshots);
         crate::watch::ask_once_end();
         crate::vmcalls::set(crate::vmcalls::Phase::Snapshot);
         // The snapshots of the ranges shaders may write, left for now
@@ -10007,12 +10009,12 @@ impl Host {
         // The pieces' uploads (`crate::pieces`): ahead of everything of
         // this submission (merged into `small_and_heap_send` when copy batching is ON).
         if !crate::perf_flags::opt_copy_batch() {
-            crate::submitzones::to(crate::submitzones::Place::PiecesSend);
+            spikes.to(crate::submitzones::Place::PiecesSend);
             self.pieces_send(this_submission);
         }
         // Textures of the title's events (`crate::texevents`): their copies
         // ahead of this submission's lists, then the slots the events wrote.
-        crate::submitzones::to(crate::submitzones::Place::TextureSend);
+        spikes.to(crate::submitzones::Place::TextureSend);
         self.texture_send(this_submission);
         // Buffer objects (`crate::bufobj`, diagnostics): the lists that used
         // one while a write lock on it was open, against the lock now; and
@@ -10050,7 +10052,7 @@ impl Host {
         crate::bufobj::check::sweep();
         // Taken buffers' and buffer objects' bytes
         // (`crate::shadow::owned_sends`): up ahead of everything.
-        crate::submitzones::to(crate::submitzones::Place::SmallSend);
+        spikes.to(crate::submitzones::Place::SmallSend);
         if crate::perf_flags::opt_copy_batch() {
             self.small_and_heap_send(this_submission);
         } else {
@@ -10072,7 +10074,7 @@ impl Host {
         // what the lists of this submission and later ones use, on the
         // graphics queue ahead of them.
         crate::sparse::send(self);
-        crate::submitzones::to(crate::submitzones::Place::CardBefore);
+        spikes.to(crate::submitzones::Place::CardBefore);
         let back = declared_writes(runs);
         let card = self.card_before(runs, &back, flown);
         if let Some(check) = card.as_ref().and_then(|c| c.check.clone()) {
@@ -10122,7 +10124,7 @@ impl Host {
             None
         };
         if late {
-            crate::submitzones::to(crate::submitzones::Place::Execute);
+            spikes.to(crate::submitzones::Place::Execute);
             let signalled = crate::submitzones::host(|| {
                 // The compute queue's lists and the relay's fetch go to the
                 // queues one at a time ([`Host::behind_fetch`]).
@@ -10141,7 +10143,7 @@ impl Host {
                 self.send_groups(&mut submitted, queue, &lists, &ends)
             });
             self.card_sent(queue);
-            crate::submitzones::to(crate::submitzones::Place::After);
+            spikes.to(crate::submitzones::Place::After);
             let (marks, fence) = match signalled {
                 Ok(sent) => sent,
                 Err(e) => fail(format_args!("a submission sent ahead could not be followed by a signal ({e})")),
@@ -10210,7 +10212,7 @@ impl Host {
         };
         #[cfg(not(feature = "diagnostics"))]
         let groups = [&lists[..]];
-        crate::submitzones::to(crate::submitzones::Place::Sync);
+        spikes.to(crate::submitzones::Place::Sync);
         submitting(2, runs.len());
         crate::vmcalls::set(crate::vmcalls::Phase::Card);
         // Behind every copy the copy queue was sent so far, as above.
@@ -13577,6 +13579,7 @@ impl Meter {
             let line_frames = std::mem::take(&mut self.line_frames) as f64;
             self.intervals_line();
             self.hitch_line();
+            crate::submitzones::spikes::line();
             #[cfg(feature = "diagnostics")]
             crate::descriptor::makings_line();
             #[cfg(feature = "diagnostics")]

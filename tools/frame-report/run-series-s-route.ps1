@@ -11,8 +11,8 @@ $ErrorActionPreference = 'Stop'
 $r = (Resolve-Path -LiteralPath $RunDirectory).Path
 $pmExe = (Resolve-Path -LiteralPath $PresentMonPath).Path
 $m = Get-Content -LiteralPath (Join-Path $r 'metadata.json') -Raw | ConvertFrom-Json
-if ($m.mode -ne 'clean' -or $m.console -ne 'series-s' -or $m.ampere_profile -ne 'cpu-reflex-overlap' -or $m.PSObject.Properties.Name -contains 'game_exit_code') {
-    throw 'Expected an active clean Series S benchmark.'
+if ($m.mode -notin @('clean','submit-diagnostic') -or $m.console -ne 'series-s' -or $m.ampere_profile -ne 'cpu-reflex-overlap' -or $m.PSObject.Properties.Name -contains 'game_exit_code') {
+    throw 'Expected an active Series S benchmark.'
 }
 if ($m.qpc_frequency -ne [Diagnostics.Stopwatch]::Frequency) { throw 'QPC frequency mismatch.' }
 $root = (Resolve-Path -LiteralPath $m.install_root).Path
@@ -47,6 +47,15 @@ if ($null -ne $m.uploaded_slab_requested) {
     $uploadedExpected = if ($m.uploaded_slab_requested -eq 'On') { 'true' } else { 'false' }
     $uploadedLines = @(Select-String -Path $logs -SimpleMatch 'shared 64 KiB uploaded buffer heaps (LARP_OPT_UPLOADED_SLAB)' | ForEach-Object {$_.Line -replace '\x1b\[[0-9;]*m',''})
     if (!($uploadedLines -match "on=$uploadedExpected")) { throw 'Uploaded-object allocator setting not verified in the game log.' }
+}
+$spikeLines = @(Select-String -Path $logs -SimpleMatch 'submission spike capture enabled' | ForEach-Object {$_.Line -replace '\x1b\[[0-9;]*m',''})
+if ($m.mode -eq 'submit-diagnostic') {
+    if ($m.submit_spikes_ms -lt 1 -or $m.submit_spikes_ms -gt 1000 -or
+        !($spikeLines -match "threshold_ms=$($m.submit_spikes_ms)\b")) {
+        throw 'Requested submission spike capture not verified.'
+    }
+} elseif ($spikeLines.Count -ne 0 -or ($null -ne $m.submit_spikes_ms -and $m.submit_spikes_ms -ne 0)) {
+    throw 'Submission diagnostics active in a clean benchmark.'
 }
 $reporter = Join-Path $PSScriptRoot 'frame_capture_report.py'
 if (!(Test-Path -LiteralPath $reporter)) { throw 'Missing title frame reporter.' }
@@ -109,7 +118,7 @@ try {
     $end = $start + [long]$Seconds * $freq
     $utc = [DateTime]::UtcNow
     $phase = [ordered]@{
-        duration_seconds=$Seconds; start_qpc=$start.ToString(); end_qpc=$end.ToString()
+        duration_seconds=$Seconds; mode=$m.mode; submit_spikes_ms=$m.submit_spikes_ms; start_qpc=$start.ToString(); end_qpc=$end.ToString()
         qpc_frequency=$freq; start_utc=$utc.ToString('o'); end_utc=$utc.AddSeconds($Seconds).ToString('o')
         game_pid=$p.Id; presentmon_pid=$recorder.Id; gpu_pid=$telemetry.Id; session=$session
         exit_method='WM_SYSCOMMAND / SC_CLOSE via Larp suspend/save hook'

@@ -94,3 +94,41 @@ Use -KeepOpen to omit shutdown. A failure leaves the game open where
 possible and retains data. Report errors or multiple title streams must be
 resolved before claiming a complete benchmark. The exact title and
 PresentMon results are not interchangeable; compare like metrics.
+
+## Submission-stage spike diagnostics
+
+Pass `-SubmitSpikesMs 4` to the Series S launcher, with both allocator
+switches explicitly set as needed. The run is labelled `submit-diagnostic`,
+not a clean FPS benchmark. The armer verifies the threshold and still
+captures exact title and PresentMon intervals. The default (0) removes
+this setting. Direct launches may use `LARP_SUBMIT_SPIKES_MS=4`.
+
+Each qualifying CPU submission has start/end Windows QPC, frequency,
+submission number (0 if it ended before numbering), list count, queue,
+own/late flags and 17 stage totals in QPC ticks. At each existing
+five-second report, log up to 16 longest qualifying submissions.
+The window reports qualifying samples seen, retained, contention drops
+and clock failures. An unreported submission is not necessarily fast;
+the last partial window can be absent. On the disabled path there are
+no stage clock queries, sample storage, or telemetry locks.
+
+Stage indices in `stage_ticks` (inclusive elapsed time, including waits):
+
+    0 lock, 1 plan, 2 blocked, 3 sweep, 4 begin,
+    5 ask_once, 6 steps, 7 preludes, 8 flush, 9 snapshots,
+    10 pieces_send, 11 texture_send, 12 small_send, 13 card_before,
+    14 execute, 15 after, 16 sync
+
+Repeated stages accumulate. The sum equals the measured submission span;
+this includes more than the existing preparing counter and is not a
+critical-path attribution. Align the QPC endpoints with title-frame
+intervals and external trace events. Measure diagnostic overhead separately.
+
+After a validated diagnostic capture, correlate its slowest title frames
+with the retained submissions using the same QPC bounds:
+
+    python submit_spike_report.py larp.log title-frames.bin --start-qpc 12345678 --end-qpc 23456789 --top 20
+
+Select the presenter with --stream if necessary. Each overlap is clipped to
+the frame, but the stage totals describe the entire submission. The tool
+rejects invalid clock/record spans and incomplete logged reporting windows.

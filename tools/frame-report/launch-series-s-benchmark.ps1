@@ -3,7 +3,8 @@
 param(
     [Parameter(Mandatory=$true)][string]$InstallRoot,
     [ValidateSet('Off','On')][string]$OwnedSlab = 'Off',
-    [ValidateSet('Off','On')][string]$UploadedSlab = 'Off'
+    [ValidateSet('Off','On')][string]$UploadedSlab = 'Off',
+    [ValidateRange(0,1000)][int]$SubmitSpikesMs = 0
 )
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath $InstallRoot).Path
@@ -28,6 +29,11 @@ $inject = @'
 $env:LARP_FRAME_CAPTURE = Join-Path $benchmarkRun 'title-frames.bin'
 $env:LARP_OPT_OWNED_SLAB = $benchmarkSlab
 $env:LARP_OPT_UPLOADED_SLAB = $benchmarkUploadedSlab
+if ($benchmarkSpikesMs -gt 0) {
+    $env:LARP_SUBMIT_SPIKES_MS = [string]$benchmarkSpikesMs
+} else {
+    Remove-Item Env:LARP_SUBMIT_SPIKES_MS -ErrorAction SilentlyContinue
+}
 Remove-Item Env:LARP_CARD_TIMES -ErrorAction SilentlyContinue
 '@
 $raw = Replace-Once $raw '. (Join-Path $PSScriptRoot ''ampere-profile.ps1'') -Profile $AmpereProfile' $inject
@@ -55,8 +61,10 @@ $benchmarkRun = Join-Path (Join-Path $root 'logs\performance-samples') ('fixed-r
 New-Item -ItemType Directory -Path $benchmarkRun -ErrorAction Stop | Out-Null
 $benchmarkSlab = if ($OwnedSlab -eq 'On') { '1' } else { '0' }
 $benchmarkUploadedSlab = if ($UploadedSlab -eq 'On') { '1' } else { '0' }
+$benchmarkSpikesMs = $SubmitSpikesMs
 $benchmarkMeta = [ordered]@{
-    mode='clean'; console='series-s'; ampere_profile='cpu-reflex-overlap'
+    mode=$(if ($SubmitSpikesMs -gt 0) {'submit-diagnostic'} else {'clean'}); console='series-s'; ampere_profile='cpu-reflex-overlap'
+    submit_spikes_ms=$SubmitSpikesMs
     install_root=$root; started_utc=[DateTime]::UtcNow.ToString('o')
     qpc_frequency=[Diagnostics.Stopwatch]::Frequency
     owned_slab_requested=$OwnedSlab; uploaded_slab_requested=$UploadedSlab; executable_sha256=(Get-FileHash -LiteralPath $exe).Hash

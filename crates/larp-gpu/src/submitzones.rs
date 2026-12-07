@@ -15,6 +15,8 @@
 use std::cell::RefCell;
 use larp_tracy::Zone;
 
+pub(crate) mod spikes;
+
 /// A place or stage that has a zone.
 #[derive(Clone, Copy)]
 pub(crate) enum Place {
