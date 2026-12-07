@@ -1,5 +1,7 @@
 //! Host copies of memory the GPU owns outside the title's alias pool
 //! (`crate::shadow`'s owned copies), placed in heaps shared by many.
+//! The opt-in uploaded-object path also uses fresh, disjoint 64 KiB ranges
+//! in these same heaps, preserving its legacy COMMON resource state.
 //!
 //! Each such copy was a committed buffer of its own. Making one is a call
 //! into the kernel, 1 to 3 ms on an RTX 5060, on the title's render thread
@@ -62,6 +64,12 @@ static COUNTS: Counts = Counts {
     kept: AtomicU64::new(0),
 };
 static ATTACHED: AtomicU64 = AtomicU64::new(0);
+static UPLOADED_ATTACHED: AtomicU64 = AtomicU64::new(0);
+static UPLOADED_FALLBACK: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn uploaded_usage() -> (u64, u64) {
+    (UPLOADED_ATTACHED.load(Relaxed), UPLOADED_FALLBACK.load(Relaxed))
+}
 
 /// Diagnostic snapshot; no locks or per-frame queries of the driver.
 pub(crate) fn usage() -> (u64, u64, u64) {
@@ -192,6 +200,41 @@ pub(crate) fn place(size: u64) -> Option<(ID3D12Heap, u64, Placed)> {
         .place(size, make)
 }
 
+/// Allocate the GPU copy of a buffer object in the upload class.
+/// Only the 64 KiB size seen in the allocation-stall trace is eligible.
+/// The original COMMON-state buffer, upload ordering and committed fallback
+/// remain intact. Fresh disjoint offsets use the advanced non-aliasing model;
+/// neither an existing resource nor a released range is overwritten.
+/// Charge new physical heaps to the existing card-memory headroom policy.
+#[track_caller]
+pub(crate) fn uploaded_buffer(size: u64) -> Option<ID3D12Resource> {
+    let host = crate::host::host()?;
+    if crate::perf_flags::opt_uploaded_slab() && size == ALIGN {
+        let slot = SLABS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .place(size, || {
+                if crate::cardmem::may_place(HEAP) {
+                    make()
+                } else {
+                    None
+                }
+            });
+        if let Some((heap, offset, placed)) = slot
+            && let Some(buffer) = host.uav_buffer_from(&heap, offset, size)
+        {
+            // Keep a local heap reference until the buffer is dropped even
+            // if SetPrivateDataInterface fails.
+            if attach(&buffer, heap.clone(), placed) {
+                UPLOADED_ATTACHED.fetch_add(1, Relaxed);
+                return Some(buffer);
+            }
+        }
+        UPLOADED_FALLBACK.fetch_add(1, Relaxed);
+    }
+    host.uav_buffer(crate::hostmem::Pool::Copies, size)
+}
+
 // One private-data tag replaces the separate heap reference and the Shadow
 // token. A descriptor or list may retain a bare ID3D12Resource after its
 // Shadow goes; accounting must follow that resource, not the wrapper.
@@ -299,7 +342,7 @@ fn make() -> Option<ID3D12Heap> {
     // The committed GPU-owned buffers use Elevated; preserve that tier for
     // the physical allocation shared by placed buffers.
     crate::residency::set_heap(&host.device, &heap, crate::residency::Priority::Elevated);
-    crate::host::name(&heap, || "host copies of memory the GPU owns".to_owned());
+    crate::host::name(&heap, || "shared GPU buffer copies".to_owned());
     tracing::debug!(
         live_mb = COUNTS.live.load(Relaxed) >> 20,
         kept_mb = (COUNTS.kept.load(Relaxed) + HEAP) >> 20,
@@ -647,6 +690,100 @@ mod tests {
             eprintln!(
                 "verified zero initialization, distinct writes, large fallback, COM lifetime and fresh placement after churn"
             );
+        }
+
+        fn new_uploaded_copy(index: usize, size: u64) -> Shadow {
+            Shadow::uploaded_copy_for_test(0x7e00_8000_0000 + index as u64 * (4 << 20), size)
+                .expect("production uploaded buffer object")
+        }
+
+        #[test]
+        #[ignore = "requires hardware D3D12; isolated process"]
+        fn production_uploaded_copies_zero_isolate_and_retain_on_hardware() {
+            let host = host().expect("Larp D3D12 device");
+            let queue = adapter_queue(host);
+            let enabled = crate::perf_flags::opt_uploaded_slab();
+            let owned = crate::perf_flags::opt_owned_slab();
+            assert_eq!(usage(), (0, 0, 0));
+            assert_eq!(uploaded_usage(), (0, 0));
+            // Mix one enhanced-barrier copy with legacy COMMON buffers and
+            // cross a physical heap boundary. A 128 KiB object stays committed.
+            let mut copies = vec![new_copy(0, ALIGN)];
+            copies.extend((0..260).map(|i| new_uploaded_copy(i, ALIGN)));
+            copies.push(new_uploaded_copy(300, 2 * ALIGN));
+            let buffers: Vec<_> = copies.iter().map(|s| s.buffer.clone()).collect();
+            let eligible = (if enabled { 260 } else { 0 }) + u64::from(owned);
+            let after = usage();
+            assert_eq!(after.0, eligible * ALIGN);
+            assert_eq!(after.2, eligible);
+            assert_eq!(uploaded_usage(), (if enabled { 260 } else { 0 }, 0));
+            let total = (263 * ALIGN) as usize;
+            assert_eq!(readback(host, &queue, &buffers), vec![0u8; total]);
+            let expected: Vec<u8> = (0..total)
+                .map(|j| ((j / ALIGN as usize * 17 + j * 11 + (j >> 8)) % 251) as u8)
+                .collect();
+            let (upload, ptr) = host.upload_buffer(Pool::Upload, total as u64).unwrap();
+            unsafe {
+                std::ptr::copy_nonoverlapping(expected.as_ptr(), ptr, total);
+                upload.Unmap(0, None);
+            }
+            copy_to_or_from(host, &queue, &buffers, &upload, true);
+            assert_eq!(readback(host, &queue, &buffers), expected);
+            drop(copies);
+            assert_eq!(usage(), after, "COM references retain all placements");
+            let first = buffers[1].clone();
+            drop(buffers);
+            assert_eq!(usage().0, if enabled { ALIGN } else { 0 });
+            let later: Vec<_> = (0..260).map(|i| new_uploaded_copy(400 + i, ALIGN)).collect();
+            let late_buffers: Vec<_> = later.iter().map(|s| s.buffer.clone()).collect();
+            assert_eq!(
+                readback(host, &queue, &late_buffers),
+                vec![0u8; 260 * ALIGN as usize]
+            );
+            assert_eq!(
+                readback(host, &queue, std::slice::from_ref(&first)),
+                expected[ALIGN as usize..2 * ALIGN as usize],
+                "a retained uploaded resource is not overwritten"
+            );
+            drop((late_buffers, later, first));
+            assert_eq!(usage().0, 0);
+            SLABS.lock().unwrap().now = None;
+            assert_eq!(usage().1, 0);
+            assert_eq!(host.log_messages(), None, "D3D12 validation error");
+            eprintln!("uploaded slab correctness: enabled={enabled} owned={owned}, zero initialization, full-buffer writes, mixed states, fallback, COM retention and churn passed");
+        }
+
+        #[test]
+        #[ignore = "isolated hardware allocation microbenchmark; run on and off in separate processes"]
+        fn uploaded_copy_burst_benchmark_on_hardware() {
+            let host = host().expect("Larp D3D12 device");
+            let _queue = adapter_queue(host);
+            let enabled = crate::perf_flags::opt_uploaded_slab();
+            for round in 0..8 {
+                let before = uploaded_usage();
+                let mut held = Vec::with_capacity(59);
+                for n in [33, 26] {
+                    let mut times = Vec::with_capacity(n);
+                    let start = Instant::now();
+                    for i in 0..n {
+                        let t = Instant::now();
+                        held.push(new_uploaded_copy(held.len() + i, ALIGN));
+                        times.push(t.elapsed().as_nanos());
+                    }
+                    let total = start.elapsed().as_nanos();
+                    times.sort_unstable();
+                    eprintln!(
+                        "uploaded_burst,enabled={},round={},n={},total_ns={},p50_ns={},p95_ns={},max_ns={}",
+                        enabled, round, n, total, times[n / 2],
+                        times[(n * 95).div_ceil(100) - 1], times[n - 1]
+                    );
+                }
+                let after = uploaded_usage();
+                assert_eq!(after.0 - before.0, if enabled { 59 } else { 0 });
+                assert_eq!(after.1 - before.1, 0);
+                drop(held);
+                assert_eq!(usage().0, 0);
+            }
         }
 
         #[test]

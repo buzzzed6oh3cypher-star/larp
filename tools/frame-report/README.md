@@ -70,7 +70,15 @@ or run them from the source tree with explicit installation paths.
     powershell -NoProfile -File run-series-s-route.ps1 -RunDirectory <printed run directory> -PresentMonPath <PresentMon 2.6.1 executable> -Seconds 180
 
 Use On for the shared-buffer experiment and Off for its control; keep all
-other settings, route, cache and warm-up equivalent. The launcher uses
+other settings, route, cache and warm-up equivalent. To isolate the 64 KiB
+uploaded-object allocation experiment, keep `-OwnedSlab On` in both runs
+and compare `-UploadedSlab Off` with `-UploadedSlab On`. Both switches
+are independent and default off. The uploaded path preserves COMMON state,
+uses fresh non-overlapping placements in the existing bounded heaps,
+checks card-memory headroom before growing them, and falls back to the
+original committed resource on refusal. The armer verifies both requested
+flags; inspect the separate uploaded_slab_placed and uploaded_slab_fallback
+counters in the memory report. No frame-rate or graphics change is made. The launcher uses
 Series S and cpu-reflex-overlap, preserves the installation's saved options
 and graphics, clears diagnostic GPU timestamps, and records title-frame
 QPC timestamps. Start the route only after pipelines finish and the driver

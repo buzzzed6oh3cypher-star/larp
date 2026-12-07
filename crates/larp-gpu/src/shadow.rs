@@ -1670,9 +1670,10 @@ pub(crate) fn memory_line() {
         waiting,
     );
     let (slab_live, slab_kept, slab_placed) = crate::ownedslab::usage();
-    if slab_placed != 0 {
+    let (uploaded_slab_placed, uploaded_slab_fallback) = crate::ownedslab::uploaded_usage();
+    if slab_placed != 0 || uploaded_slab_fallback != 0 {
         tracing::info!(slab_live_bytes=slab_live, slab_kept_bytes=slab_kept, slab_placed,
-            "  GPU-owned shared buffer heaps");
+            uploaded_slab_placed, uploaded_slab_fallback, "  Shared GPU buffer heaps");
     }
     tracing::info!(
         "  windows of title memory outside buffers {} alive {} MB ({} MB mapped in the card's memory), {} of them {} MB \
@@ -2178,7 +2179,7 @@ impl Shadow {
     fn uploaded_copy(object: Arc<crate::bufobj::Object>) -> Option<Shadow> {
         let (start, len) = (object.start as u64, object.len as u64);
         let size = len.next_multiple_of(1 << 16);
-        let buffer = host()?.uav_buffer(crate::hostmem::Pool::Copies, size)?;
+        let buffer = crate::ownedslab::uploaded_buffer(size)?;
         crate::host::name(&buffer, || format!("buffer object {start:#x}+{len:#x}, uploaded"));
         // SAFETY: a live buffer.
         let gpu = unsafe { buffer.GetGPUVirtualAddress() };
@@ -2189,6 +2190,15 @@ impl Shadow {
         UPLOADED_LIVE[0].fetch_add(1, Ordering::Relaxed);
         UPLOADED_LIVE[1].fetch_add(size, Ordering::Relaxed);
         Some(shadow)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn uploaded_copy_for_test(start: u64, len: u64) -> Option<Shadow> {
+        // Synthetic object only: allocation and ownership are the production
+        // path, without registering or reading an unmapped guest address.
+        Self::uploaded_copy(crate::bufobj::Object::new(
+            start as usize, len as usize, 1, 0, crate::bufobj::Heap::WcHeap, true, false,
+        ))
     }
 
     /// `[address, address + len)` cut to the buffer, as offsets in the copy.

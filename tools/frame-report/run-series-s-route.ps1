@@ -43,6 +43,11 @@ if (!(Select-String -Path $logs -Pattern 'recording threads:.*async compute off'
 $expectedFlag = if ($m.owned_slab_requested -eq 'On') { 'true' } else { 'false' }
 $flagLines = @(Select-String -Path $logs -SimpleMatch 'shared GPU-owned buffer heaps (LARP_OPT_OWNED_SLAB)' | ForEach-Object {$_.Line -replace '\x1b\[[0-9;]*m',''})
 if (!($flagLines -match "on=$expectedFlag")) { throw 'Allocator setting not verified in the game log.' }
+if ($null -ne $m.uploaded_slab_requested) {
+    $uploadedExpected = if ($m.uploaded_slab_requested -eq 'On') { 'true' } else { 'false' }
+    $uploadedLines = @(Select-String -Path $logs -SimpleMatch 'shared 64 KiB uploaded buffer heaps (LARP_OPT_UPLOADED_SLAB)' | ForEach-Object {$_.Line -replace '\x1b\[[0-9;]*m',''})
+    if (!($uploadedLines -match "on=$uploadedExpected")) { throw 'Uploaded-object allocator setting not verified in the game log.' }
+}
 $reporter = Join-Path $PSScriptRoot 'frame_capture_report.py'
 if (!(Test-Path -LiteralPath $reporter)) { throw 'Missing title frame reporter.' }
 $frames = Join-Path $r 'title-frames.bin'

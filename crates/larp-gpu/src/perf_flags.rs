@@ -1,6 +1,6 @@
 //! Environment-variable feature flags for GPU CPU-overhead optimizations.
-//! Every optimization defaults to ON; set `<FLAG>=0` or `<FLAG>=off` to
-//! disable it for A/B testing without rebuilding.
+//! Established optimizations default to ON; experimental slab flags default OFF.
+//! Use `<FLAG>=0` or `<FLAG>=off` to disable a path for A/B testing.
 
 use std::sync::OnceLock;
 
@@ -45,6 +45,19 @@ pub(crate) fn opt_owned_slab() -> bool {
             v == "1" || v.eq_ignore_ascii_case("on")
         });
         tracing::info!(on, "perf: shared GPU-owned buffer heaps (LARP_OPT_OWNED_SLAB)");
+        on
+    })
+}
+
+#[inline]
+pub(crate) fn opt_uploaded_slab() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var("LARP_OPT_UPLOADED_SLAB").is_ok_and(|v| {
+            let v = v.trim();
+            v == "1" || v.eq_ignore_ascii_case("on")
+        });
+        tracing::info!(on, "perf: shared 64 KiB uploaded buffer heaps (LARP_OPT_UPLOADED_SLAB)");
         on
     })
 }

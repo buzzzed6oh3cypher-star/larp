@@ -2,7 +2,8 @@
 # Ampere launcher rather than changing its settings, profile or caches.
 param(
     [Parameter(Mandatory=$true)][string]$InstallRoot,
-    [ValidateSet('Off','On')][string]$OwnedSlab = 'Off'
+    [ValidateSet('Off','On')][string]$OwnedSlab = 'Off',
+    [ValidateSet('Off','On')][string]$UploadedSlab = 'Off'
 )
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath $InstallRoot).Path
@@ -26,6 +27,7 @@ $inject = @'
 . (Join-Path $bin 'ampere-profile.ps1') -Profile $AmpereProfile
 $env:LARP_FRAME_CAPTURE = Join-Path $benchmarkRun 'title-frames.bin'
 $env:LARP_OPT_OWNED_SLAB = $benchmarkSlab
+$env:LARP_OPT_UPLOADED_SLAB = $benchmarkUploadedSlab
 Remove-Item Env:LARP_CARD_TIMES -ErrorAction SilentlyContinue
 '@
 $raw = Replace-Once $raw '. (Join-Path $PSScriptRoot ''ampere-profile.ps1'') -Profile $AmpereProfile' $inject
@@ -52,11 +54,12 @@ exit $p.ExitCode
 $benchmarkRun = Join-Path (Join-Path $root 'logs\performance-samples') ('fixed-route-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '-' + [Guid]::NewGuid().ToString('N').Substring(0,8))
 New-Item -ItemType Directory -Path $benchmarkRun -ErrorAction Stop | Out-Null
 $benchmarkSlab = if ($OwnedSlab -eq 'On') { '1' } else { '0' }
+$benchmarkUploadedSlab = if ($UploadedSlab -eq 'On') { '1' } else { '0' }
 $benchmarkMeta = [ordered]@{
     mode='clean'; console='series-s'; ampere_profile='cpu-reflex-overlap'
     install_root=$root; started_utc=[DateTime]::UtcNow.ToString('o')
     qpc_frequency=[Diagnostics.Stopwatch]::Frequency
-    owned_slab_requested=$OwnedSlab; executable_sha256=(Get-FileHash -LiteralPath $exe).Hash
+    owned_slab_requested=$OwnedSlab; uploaded_slab_requested=$UploadedSlab; executable_sha256=(Get-FileHash -LiteralPath $exe).Hash
     settings_sha256=(Get-FileHash -LiteralPath $settings).Hash
     options_sha256=(Get-FileHash -LiteralPath (Join-Path $root 'options.ini')).Hash
     launcher_sha256=(Get-FileHash -LiteralPath $launcher).Hash
