@@ -547,3 +547,6 @@ pub(crate) fn mapped_bytes(at: *const u8, len: usize) -> u64 {
     }
     there
 }
+
+#[cfg(test)]
+mod mapped_upload_bench;
